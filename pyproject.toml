@@ -1,0 +1,18 @@
+[project]
+name = "gesture-hci-epnp"
+version = "0.1.0"
+description = "Interface homme-ordinateur gestuelle avec webcam, MediaPipe, PyQt6 et EPnP."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "mediapipe>=0.10.32",
+    "numpy>=2.4.2",
+    "opencv-contrib-python>=4.13.0.92",
+    "PyQt6>=6.9.0",
+]
+
+[project.scripts]
+gesture-hci = "gesture_hci.app:main"
+
+[tool.ruff]
+line-length = 100
