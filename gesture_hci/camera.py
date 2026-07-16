@@ -5,12 +5,43 @@ import time
 import cv2
 import mediapipe as mp
 import numpy as np
+from mediapipe.tasks import python
+from mediapipe.tasks.python import vision
+
+from gesture_hci.qt_bootstrap import ensure_pyqt6_available
+
+ensure_pyqt6_available()
+
 from PyQt6.QtCore import QThread, pyqtSignal
 from PyQt6.QtGui import QImage
 
 from gesture_hci.config import AppConfig, load_calibration
 from gesture_hci.epnp import ArucoEpnpEstimator, PoseEstimate
 from gesture_hci.gestures import GestureFrame, GestureRecognizer
+
+HAND_CONNECTIONS = (
+    (0, 1),
+    (1, 2),
+    (2, 3),
+    (3, 4),
+    (0, 5),
+    (5, 6),
+    (6, 7),
+    (7, 8),
+    (5, 9),
+    (9, 10),
+    (10, 11),
+    (11, 12),
+    (9, 13),
+    (13, 14),
+    (14, 15),
+    (15, 16),
+    (13, 17),
+    (0, 17),
+    (17, 18),
+    (18, 19),
+    (19, 20),
+)
 
 
 class CameraWorker(QThread):
@@ -38,18 +69,28 @@ class CameraWorker(QThread):
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 480
         calibration = load_calibration(self.config.calibration_file, width, height)
 
-        hands = mp.solutions.hands.Hands(
-            static_image_mode=False,
-            max_num_hands=2,
-            model_complexity=1,
-            min_detection_confidence=0.65,
+        if not self.config.hand_model_path.exists():
+            self.error.emit(
+                "Modele MediaPipe introuvable: "
+                f"{self.config.hand_model_path}. Lance tools/download_models.py."
+            )
+            cap.release()
+            return
+
+        base_options = python.BaseOptions(model_asset_path=str(self.config.hand_model_path))
+        options = vision.HandLandmarkerOptions(
+            base_options=base_options,
+            running_mode=vision.RunningMode.VIDEO,
+            num_hands=2,
+            min_hand_detection_confidence=0.65,
+            min_hand_presence_confidence=0.55,
             min_tracking_confidence=0.55,
         )
-        drawing = mp.solutions.drawing_utils
-        styles = mp.solutions.drawing_styles
+        detector = vision.HandLandmarker.create_from_options(options)
 
         frame_delay = 1.0 / max(self.config.target_fps, 1)
         try:
+            start_ms = int(time.monotonic() * 1000)
             while self._running:
                 start = time.monotonic()
                 ok, frame_bgr = cap.read()
@@ -59,18 +100,13 @@ class CameraWorker(QThread):
 
                 frame_bgr = cv2.flip(frame_bgr, 1)
                 frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-                result = hands.process(frame_rgb)
-                gesture = self._recognizer.recognize(result.multi_hand_landmarks)
+                mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame_rgb)
+                timestamp_ms = int(time.monotonic() * 1000) - start_ms
+                result = detector.detect_for_video(mp_image, timestamp_ms)
+                gesture = self._recognizer.recognize(result.hand_landmarks)
 
-                if result.multi_hand_landmarks:
-                    for hand_landmarks in result.multi_hand_landmarks:
-                        drawing.draw_landmarks(
-                            frame_bgr,
-                            hand_landmarks,
-                            mp.solutions.hands.HAND_CONNECTIONS,
-                            styles.get_default_hand_landmarks_style(),
-                            styles.get_default_hand_connections_style(),
-                        )
+                for hand_landmarks in result.hand_landmarks:
+                    self._draw_hand_landmarks(frame_bgr, hand_landmarks)
 
                 poses = self._epnp.estimate(frame_bgr, calibration)
                 self._epnp.draw(frame_bgr, calibration, poses)
@@ -83,8 +119,21 @@ class CameraWorker(QThread):
                 if elapsed < frame_delay:
                     time.sleep(frame_delay - elapsed)
         finally:
-            hands.close()
+            detector.close()
             cap.release()
+
+    def _draw_hand_landmarks(self, frame_bgr: np.ndarray, landmarks) -> None:
+        height, width = frame_bgr.shape[:2]
+        points = [
+            (int(point.x * width), int(point.y * height))
+            for point in landmarks
+        ]
+
+        for start, end in HAND_CONNECTIONS:
+            cv2.line(frame_bgr, points[start], points[end], (90, 215, 255), 2)
+
+        for point in points:
+            cv2.circle(frame_bgr, point, 4, (80, 220, 140), -1)
 
     def _draw_overlay(
         self, frame_bgr: np.ndarray, gesture: GestureFrame, poses: list[PoseEstimate]

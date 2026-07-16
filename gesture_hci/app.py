@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
+
+from gesture_hci.qt_bootstrap import ensure_pyqt6_available
+
+ensure_pyqt6_available()
 
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QImage, QPixmap
-from PyQt6.QtWidgets import QApplication, QLabel, QMainWindow, QMessageBox, QSplitter
+from PyQt6.QtGui import QAction, QImage, QPixmap
+from PyQt6.QtWidgets import QApplication, QFileDialog, QLabel, QMainWindow, QMessageBox, QSplitter
 
 from gesture_hci.camera import CameraWorker
 from gesture_hci.config import AppConfig
@@ -35,6 +40,7 @@ class MainWindow(QMainWindow):
         splitter.setStretchFactor(1, 2)
 
         self.setCentralWidget(splitter)
+        self._create_menus()
 
         self.camera.frame_ready.connect(self.on_frame)
         self.camera.error.connect(self.on_error)
@@ -56,7 +62,7 @@ class MainWindow(QMainWindow):
             Qt.TransformationMode.SmoothTransformation,
         )
         self.video_label.setPixmap(scaled)
-        self.scene.update(gesture)
+        self.scene.update(gesture, poses)
 
     def render_scene(self) -> None:
         if self.scene_label.width() < 10 or self.scene_label.height() < 10:
@@ -65,6 +71,44 @@ class MainWindow(QMainWindow):
 
     def on_error(self, message: str) -> None:
         QMessageBox.warning(self, "Erreur camera", message)
+
+    def _create_menus(self) -> None:
+        file_menu = self.menuBar().addMenu("Fichier")
+
+        open_action = QAction("Ouvrir images/PDF...", self)
+        open_action.triggered.connect(self.open_documents)
+        file_menu.addAction(open_action)
+
+        reset_action = QAction("Recentrer", self)
+        reset_action.triggered.connect(self.scene.reset_view)
+        file_menu.addAction(reset_action)
+
+        file_menu.addSeparator()
+        quit_action = QAction("Quitter", self)
+        quit_action.triggered.connect(self.close)
+        file_menu.addAction(quit_action)
+
+        view_menu = self.menuBar().addMenu("Controle")
+        self.epnp_action = QAction("Controle EPnP par marqueur ArUco", self)
+        self.epnp_action.setCheckable(True)
+        self.epnp_action.setChecked(True)
+        self.epnp_action.toggled.connect(self.scene.set_epnp_enabled)
+        view_menu.addAction(self.epnp_action)
+
+    def open_documents(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Ouvrir images ou PDF",
+            str(Path.cwd()),
+            "Documents (*.png *.jpg *.jpeg *.bmp *.pdf)",
+        )
+        if not files:
+            return
+
+        try:
+            self.scene.load_documents([Path(file) for file in files])
+        except RuntimeError as exc:
+            QMessageBox.warning(self, "Ouverture impossible", str(exc))
 
 
 def main() -> None:

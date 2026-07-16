@@ -1,11 +1,20 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import atan2, degrees
 from pathlib import Path
+
+import cv2
+import numpy as np
+
+from gesture_hci.qt_bootstrap import ensure_pyqt6_available
+
+ensure_pyqt6_available()
 
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap, QPolygonF
 
+from gesture_hci.epnp import PoseEstimate
 from gesture_hci.gestures import Gesture, GestureFrame
 
 
@@ -18,17 +27,21 @@ class SceneState:
     rotation_deg: float = 0.0
     mode_3d: bool = False
     selected: bool = False
+    epnp_enabled: bool = True
+    epnp_active: bool = False
 
 
 class SceneController:
     def __init__(self, image_dir: Path) -> None:
         self.state = SceneState()
         self.images = self._load_images(image_dir)
+        self.labels = [path.name for path in self._image_paths(image_dir)]
         self._previous_hand: tuple[float, float] | None = None
         self._previous_pinch: float | None = None
         self._previous_rotation: float | None = None
+        self._epnp_reference: tuple[np.ndarray, float] | None = None
 
-    def update(self, frame: GestureFrame) -> None:
+    def update(self, frame: GestureFrame, poses: list[PoseEstimate] | None = None) -> None:
         if frame.gesture == Gesture.SWIPE_RIGHT:
             self.next_image()
         elif frame.gesture == Gesture.SWIPE_LEFT:
@@ -39,6 +52,11 @@ class SceneController:
             self.state.mode_3d = True
         elif frame.gesture == Gesture.POINT:
             self.state.selected = True
+
+        if self.state.epnp_enabled and poses:
+            self._apply_epnp_pose(poses[0])
+        else:
+            self.state.epnp_active = False
 
         if not frame.hands:
             self._previous_hand = None
@@ -79,6 +97,36 @@ class SceneController:
         self.state.rotation_deg = 0.0
         self.state.mode_3d = False
         self.state.selected = False
+        self.state.epnp_active = False
+        self._epnp_reference = None
+
+    def set_epnp_enabled(self, enabled: bool) -> None:
+        self.state.epnp_enabled = enabled
+        if not enabled:
+            self.state.epnp_active = False
+            self._epnp_reference = None
+
+    def load_documents(self, paths: list[Path]) -> None:
+        pixmaps: list[QPixmap] = []
+        labels: list[str] = []
+
+        for path in paths:
+            suffix = path.suffix.lower()
+            if suffix in {".png", ".jpg", ".jpeg", ".bmp"}:
+                pixmap = QPixmap(str(path))
+                if not pixmap.isNull():
+                    pixmaps.append(pixmap)
+                    labels.append(path.name)
+            elif suffix == ".pdf":
+                pages = self._load_pdf_pages(path)
+                pixmaps.extend(pages)
+                labels.extend([f"{path.name} - page {index + 1}" for index in range(len(pages))])
+
+        if pixmaps:
+            self.images = pixmaps
+            self.labels = labels
+            self.state.image_index = 0
+            self.reset_view()
 
     def render(self, size) -> QPixmap:
         pixmap = QPixmap(size)
@@ -154,23 +202,80 @@ class SceneController:
         painter.setPen(QColor("#dce7ef"))
         painter.setFont(QFont("Segoe UI", 10))
         mode = "3D" if self.state.mode_3d else "Image"
+        epnp = "EPnP actif" if self.state.epnp_active else "EPnP en attente"
+        if not self.state.epnp_enabled:
+            epnp = "EPnP off"
+        label = self.labels[self.state.image_index] if self.labels else "Scene interactive"
         text = (
             f"Vue {self.state.image_index + 1}/{max(len(self.images), 1)} | "
-            f"mode {mode} | zoom {self.state.zoom:.2f} | rotation {self.state.rotation_deg:.0f} deg"
+            f"{label} | mode {mode} | {epnp} | "
+            f"zoom {self.state.zoom:.2f} | rotation {self.state.rotation_deg:.0f} deg"
         )
         painter.drawText(18, height - 22, text)
 
     def _load_images(self, image_dir: Path) -> list[QPixmap]:
+        pixmaps: list[QPixmap] = []
+        for path in self._image_paths(image_dir):
+            pixmap = QPixmap(str(path))
+            if not pixmap.isNull():
+                pixmaps.append(pixmap)
+        return pixmaps
+
+    def _image_paths(self, image_dir: Path) -> list[Path]:
         if not image_dir.exists():
             return []
+        return [
+            path
+            for path in sorted(image_dir.glob("*"))
+            if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".bmp"}
+        ]
 
-        pixmaps: list[QPixmap] = []
-        for path in sorted(image_dir.glob("*")):
-            if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".bmp"}:
-                pixmap = QPixmap(str(path))
-                if not pixmap.isNull():
-                    pixmaps.append(pixmap)
-        return pixmaps
+    def _load_pdf_pages(self, path: Path) -> list[QPixmap]:
+        try:
+            import fitz
+        except ImportError as exc:
+            raise RuntimeError("PyMuPDF est requis pour ouvrir les PDF.") from exc
+
+        pages: list[QPixmap] = []
+        document = fitz.open(path)
+        try:
+            for page in document:
+                pix = page.get_pixmap(matrix=fitz.Matrix(2.0, 2.0), alpha=False)
+                image = QImage(
+                    pix.samples,
+                    pix.width,
+                    pix.height,
+                    pix.stride,
+                    QImage.Format.Format_RGB888,
+                ).copy()
+                pages.append(QPixmap.fromImage(image))
+        finally:
+            document.close()
+        return pages
+
+    def _apply_epnp_pose(self, pose: PoseEstimate) -> None:
+        tvec = pose.tvec.reshape(3).astype(float)
+        yaw = self._yaw_from_rvec(pose.rvec)
+
+        if self._epnp_reference is None:
+            self._epnp_reference = (tvec.copy(), yaw)
+            self.state.epnp_active = True
+            return
+
+        reference_tvec, reference_yaw = self._epnp_reference
+        delta = tvec - reference_tvec
+        reference_z = max(abs(reference_tvec[2]), 0.01)
+        current_z = max(abs(tvec[2]), 0.01)
+
+        self.state.offset_x = float(np.clip(delta[0] * 1800.0, -900.0, 900.0))
+        self.state.offset_y = float(np.clip(delta[1] * 1800.0, -650.0, 650.0))
+        self.state.zoom = float(np.clip(reference_z / current_z, 0.25, 4.0))
+        self.state.rotation_deg = float((yaw - reference_yaw + 180.0) % 360.0 - 180.0)
+        self.state.epnp_active = True
+
+    def _yaw_from_rvec(self, rvec: np.ndarray) -> float:
+        rotation_matrix, _ = cv2.Rodrigues(rvec)
+        return degrees(atan2(rotation_matrix[1, 0], rotation_matrix[0, 0]))
 
     def _fallback_image(self) -> QPixmap:
         image = QImage(900, 560, QImage.Format.Format_RGB32)

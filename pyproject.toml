@@ -3,16 +3,24 @@ name = "gesture-hci-epnp"
 version = "0.1.0"
 description = "Interface homme-ordinateur gestuelle avec webcam, MediaPipe, PyQt6 et EPnP."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.13"
 dependencies = [
-    "mediapipe>=0.10.32",
-    "numpy>=2.4.2",
-    "opencv-contrib-python>=4.13.0.92",
-    "PyQt6>=6.9.0",
+    "mediapipe>=0.10.20,<0.11",
+    "numpy>=2,<3",
+    "opencv-contrib-python>=4.10,<5",
+    "PyMuPDF>=1.24,<2",
+    "PyQt6>=6.7,<7",
 ]
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
 
 [project.scripts]
 gesture-hci = "gesture_hci.app:main"
 
 [tool.ruff]
 line-length = 100
+
+[tool.hatch.build.targets.wheel]
+packages = ["gesture_hci"]

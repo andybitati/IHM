@@ -1,0 +1,5 @@
+mediapipe>=0.10.20,<0.11
+numpy>=2,<3
+opencv-contrib-python>=4.10,<5
+PyMuPDF>=1.24,<2
+PyQt6>=6.7,<7

@@ -6,9 +6,11 @@ Ce projet est un prototype d'interface gestuelle sans contact. Il utilise une we
 
 - Detection temps reel des mains avec MediaPipe Hands.
 - Reconnaissance de gestes: pointer, pincer, main ouverte, balayage gauche/droite, deux mains.
+- Ouverture d'images et de PDF depuis l'interface.
 - Manipulation d'une scene: deplacement, zoom, rotation, selection, navigation entre vues.
 - Mode 3D demonstratif avec objet manipulable.
 - Detection ArUco et estimation de pose avec `cv2.solvePnP(..., SOLVEPNP_EPNP)`.
+- Controle EPnP: un marqueur ArUco visible par la webcam pilote le document ouvert.
 - Interface PyQt6 en deux panneaux: retour camera et scene interactive.
 
 ## Architecture
@@ -43,11 +45,46 @@ python -m venv .venv
 
 ## Lancement
 
+Telecharger le modele de detection de main une fois:
+
 ```powershell
-.\.venv\Scripts\python.exe main.py
+.\.venv\Scripts\python.exe tools\download_models.py
+```
+
+Sous PowerShell Windows:
+
+```powershell
+.\run.ps1
+```
+
+Sous Bash / Git Bash:
+
+```bash
+bash run.sh
 ```
 
 Fermer la fenetre PyQt6 pour arreter proprement la webcam.
+
+## Ouvrir et manipuler un document
+
+Dans l'application:
+
+1. Menu `Fichier` -> `Ouvrir images/PDF...`
+2. Choisir une ou plusieurs images, ou un PDF.
+3. Montrer un marqueur ArUco a la webcam pour activer le controle EPnP.
+
+Le premier instant ou le marqueur est detecte sert de reference. Ensuite:
+
+| Mouvement du marqueur | Effet sur le document |
+| --- | --- |
+| Deplacer gauche/droite | Deplacement horizontal |
+| Deplacer haut/bas | Deplacement vertical |
+| Avancer vers la camera | Zoom avant |
+| Reculer de la camera | Zoom arriere |
+| Tourner le marqueur | Rotation du document |
+
+Utiliser `Fichier` -> `Recentrer` ou une main ouverte pour redefinir la reference EPnP.
+La bascule `Controle` -> `Controle EPnP par marqueur ArUco` permet d'activer/desactiver ce mode.
 
 ## Gestes
 
@@ -76,6 +113,8 @@ Generer un marqueur ArUco:
 ```powershell
 .\.venv\Scripts\python.exe tools\generate_aruco_marker.py --id 0
 ```
+
+Imprimer ou afficher `calibration/aruco_4x4_id0.png`, puis le placer face a la webcam.
 
 Calibrer la camera avec un damier 9x6:
 
