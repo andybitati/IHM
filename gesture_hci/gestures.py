@@ -86,7 +86,7 @@ class GestureRecognizer:
 
     def recognize(self, multi_hand_landmarks) -> GestureFrame:
         now = monotonic()
-        hands = [hand_state(hand.landmark) for hand in multi_hand_landmarks or []]
+        hands = [hand_state(_landmarks(hand)) for hand in multi_hand_landmarks or []]
 
         if len(hands) >= 2:
             return GestureFrame(Gesture.TWO_HANDS, hands, now)
@@ -118,3 +118,7 @@ class GestureRecognizer:
         self._last_center = hand.center
         self._last_time = now
         return GestureFrame(gesture, hands, now)
+
+
+def _landmarks(hand):
+    return getattr(hand, "landmark", hand)

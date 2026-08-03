@@ -36,18 +36,22 @@ class SceneController:
         self.state = SceneState()
         self.images = self._load_images(image_dir)
         self.labels = [path.name for path in self._image_paths(image_dir)]
+        self._last_frame: GestureFrame | None = None
         self._previous_hand: tuple[float, float] | None = None
         self._previous_pinch: float | None = None
         self._previous_rotation: float | None = None
+        self._last_open_reset = 0.0
         self._epnp_reference: tuple[np.ndarray, float] | None = None
 
     def update(self, frame: GestureFrame, poses: list[PoseEstimate] | None = None) -> None:
+        self._last_frame = frame
         if frame.gesture == Gesture.SWIPE_RIGHT:
             self.next_image()
         elif frame.gesture == Gesture.SWIPE_LEFT:
             self.previous_image()
-        elif frame.gesture == Gesture.OPEN_HAND:
+        elif frame.gesture == Gesture.OPEN_HAND and frame.timestamp - self._last_open_reset > 1.5:
             self.reset_view()
+            self._last_open_reset = frame.timestamp
         elif frame.gesture == Gesture.TWO_HANDS:
             self.state.mode_3d = True
         elif frame.gesture == Gesture.POINT:
@@ -75,7 +79,7 @@ class SceneController:
 
         if self._previous_pinch is not None:
             delta = hand.pinch_distance - self._previous_pinch
-            self.state.zoom = min(4.0, max(0.25, self.state.zoom + delta * 6.0))
+            self.state.zoom = min(5.0, max(0.2, self.state.zoom + delta * 9.0))
         self._previous_pinch = hand.pinch_distance
 
         if self._previous_rotation is not None and frame.gesture in {Gesture.PINCH, Gesture.TWO_HANDS}:
@@ -141,6 +145,7 @@ class SceneController:
         self._draw_image(painter, pixmap.width(), pixmap.height())
         if self.state.mode_3d:
             self._draw_cube(painter, pixmap.width(), pixmap.height())
+        self._draw_interaction_points(painter, pixmap.width(), pixmap.height())
         self._draw_status(painter, pixmap.width(), pixmap.height())
         painter.end()
 
@@ -212,6 +217,37 @@ class SceneController:
             f"zoom {self.state.zoom:.2f} | rotation {self.state.rotation_deg:.0f} deg"
         )
         painter.drawText(18, height - 22, text)
+
+    def _draw_interaction_points(self, painter: QPainter, width: int, height: int) -> None:
+        if self._last_frame is None or not self._last_frame.hands:
+            painter.setPen(QColor("#9fb0bd"))
+            painter.setFont(QFont("Segoe UI", 12))
+            painter.drawText(18, 32, "Main non detectee")
+            return
+
+        hand = self._last_frame.hands[0]
+        thumb = QPointF(hand.thumb_tip[0] * width, hand.thumb_tip[1] * height)
+        index = QPointF(hand.index_tip[0] * width, hand.index_tip[1] * height)
+        center = QPointF(hand.center[0] * width, hand.center[1] * height)
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor("#f8d66d"), 4))
+        painter.drawLine(thumb, index)
+
+        painter.setPen(QPen(QColor("#101418"), 3))
+        painter.setBrush(QColor("#ff5c7a"))
+        painter.drawEllipse(thumb, 11, 11)
+        painter.setBrush(QColor("#5ad7ff"))
+        painter.drawEllipse(index, 11, 11)
+        painter.setBrush(QColor("#42d392"))
+        painter.drawEllipse(center, 7, 7)
+
+        painter.setPen(QColor("#f2f7fb"))
+        painter.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
+        painter.drawText(18, 32, f"Ecart pouce-index: {hand.pinch_distance:.3f}")
+        painter.drawText(18, 56, "Rapprocher = dezoom | Ecarter = zoom")
+        painter.restore()
 
     def _load_images(self, image_dir: Path) -> list[QPixmap]:
         pixmaps: list[QPixmap] = []

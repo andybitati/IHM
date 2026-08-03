@@ -15,7 +15,8 @@ class CameraCalibration:
 @dataclass(frozen=True)
 class AppConfig:
     camera_index: int = 0
-    target_fps: int = 30
+    target_fps: int = 20
+    hand_detection_stride: int = 2
     marker_length_m: float = 0.05
     hand_model_path: Path = Path("models/hand_landmarker.task")
     sample_image_dir: Path = Path("assets/images")

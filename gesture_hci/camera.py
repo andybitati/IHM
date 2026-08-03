@@ -17,7 +17,7 @@ from PyQt6.QtGui import QImage
 
 from gesture_hci.config import AppConfig, load_calibration
 from gesture_hci.epnp import ArucoEpnpEstimator, PoseEstimate
-from gesture_hci.gestures import GestureFrame, GestureRecognizer
+from gesture_hci.gestures import Gesture, GestureFrame, GestureRecognizer
 
 HAND_CONNECTIONS = (
     (0, 1),
@@ -47,6 +47,7 @@ HAND_CONNECTIONS = (
 class CameraWorker(QThread):
     frame_ready = pyqtSignal(QImage, object, object)
     error = pyqtSignal(str)
+    status = pyqtSignal(str)
 
     def __init__(self, config: AppConfig) -> None:
         super().__init__()
@@ -60,35 +61,27 @@ class CameraWorker(QThread):
         self.wait(1500)
 
     def run(self) -> None:
-        cap = cv2.VideoCapture(self.config.camera_index)
+        self._running = True
+        cap = self._open_camera()
         if not cap.isOpened():
             self.error.emit("Impossible d'ouvrir la webcam.")
             return
 
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or 640
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 480
-        calibration = load_calibration(self.config.calibration_file, width, height)
-
-        if not self.config.hand_model_path.exists():
-            self.error.emit(
-                "Modele MediaPipe introuvable: "
-                f"{self.config.hand_model_path}. Lance tools/download_models.py."
-            )
-            cap.release()
-            return
-
-        base_options = python.BaseOptions(model_asset_path=str(self.config.hand_model_path))
-        options = vision.HandLandmarkerOptions(
-            base_options=base_options,
-            running_mode=vision.RunningMode.VIDEO,
-            num_hands=2,
-            min_hand_detection_confidence=0.65,
-            min_hand_presence_confidence=0.55,
-            min_tracking_confidence=0.55,
+        self.status.emit(
+            f"Webcam ouverte: index {self.config.camera_index} | {width}x{height}"
         )
-        detector = vision.HandLandmarker.create_from_options(options)
+        calibration = load_calibration(self.config.calibration_file, width, height)
+        detector = self._create_detector()
+        if detector is None:
+            self.status.emit("Camera OK | MediaPipe desactive | EPnP actif")
+        else:
+            self.status.emit("Camera OK | MediaPipe OK | EPnP actif")
 
         frame_delay = 1.0 / max(self.config.target_fps, 1)
+        gesture = GestureFrame(Gesture.NONE, [], time.monotonic())
+        frame_index = 0
         try:
             start_ms = int(time.monotonic() * 1000)
             while self._running:
@@ -99,17 +92,25 @@ class CameraWorker(QThread):
                     break
 
                 frame_bgr = cv2.flip(frame_bgr, 1)
-                frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-                mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame_rgb)
-                timestamp_ms = int(time.monotonic() * 1000) - start_ms
-                result = detector.detect_for_video(mp_image, timestamp_ms)
-                gesture = self._recognizer.recognize(result.hand_landmarks)
+                frame_index += 1
 
-                for hand_landmarks in result.hand_landmarks:
-                    self._draw_hand_landmarks(frame_bgr, hand_landmarks)
+                if detector is not None and frame_index % max(self.config.hand_detection_stride, 1) == 0:
+                    try:
+                        frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+                        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=frame_rgb)
+                        timestamp_ms = int(time.monotonic() * 1000) - start_ms
+                        result = detector.detect_for_video(mp_image, timestamp_ms)
+                        gesture = self._recognizer.recognize(result.hand_landmarks)
 
-                poses = self._epnp.estimate(frame_bgr, calibration)
-                self._epnp.draw(frame_bgr, calibration, poses)
+                        for hand_landmarks in result.hand_landmarks:
+                            self._draw_hand_landmarks(frame_bgr, hand_landmarks)
+                    except Exception as exc:
+                        self.status.emit(f"MediaPipe desactive apres erreur: {exc}")
+                        detector.close()
+                        detector = None
+                        gesture = GestureFrame(Gesture.NONE, [], time.monotonic())
+
+                poses = self._estimate_poses(frame_bgr, calibration)
                 self._draw_overlay(frame_bgr, gesture, poses)
 
                 image = self._to_qimage(frame_bgr)
@@ -119,10 +120,51 @@ class CameraWorker(QThread):
                 if elapsed < frame_delay:
                     time.sleep(frame_delay - elapsed)
         finally:
-            detector.close()
+            if detector is not None:
+                detector.close()
             cap.release()
 
+    def _open_camera(self):
+        cap = cv2.VideoCapture(self.config.camera_index, cv2.CAP_DSHOW)
+        if cap.isOpened():
+            return cap
+        cap.release()
+        return cv2.VideoCapture(self.config.camera_index)
+
+    def _create_detector(self):
+        if not self.config.hand_model_path.exists():
+            self.status.emit(
+                "Modele MediaPipe introuvable: "
+                f"{self.config.hand_model_path}. Gestes desactives."
+            )
+            return None
+
+        try:
+            base_options = python.BaseOptions(model_asset_path=str(self.config.hand_model_path))
+            options = vision.HandLandmarkerOptions(
+                base_options=base_options,
+                running_mode=vision.RunningMode.VIDEO,
+                num_hands=2,
+                min_hand_detection_confidence=0.35,
+                min_hand_presence_confidence=0.35,
+                min_tracking_confidence=0.35,
+            )
+            return vision.HandLandmarker.create_from_options(options)
+        except Exception as exc:
+            self.status.emit(f"MediaPipe indisponible: {exc}. Gestes desactives.")
+            return None
+
+    def _estimate_poses(self, frame_bgr: np.ndarray, calibration) -> list[PoseEstimate]:
+        try:
+            poses = self._epnp.estimate(frame_bgr, calibration)
+            self._epnp.draw(frame_bgr, calibration, poses)
+            return poses
+        except Exception as exc:
+            self.status.emit(f"EPnP ignore apres erreur: {exc}")
+            return []
+
     def _draw_hand_landmarks(self, frame_bgr: np.ndarray, landmarks) -> None:
+        landmarks = getattr(landmarks, "landmark", landmarks)
         height, width = frame_bgr.shape[:2]
         points = [
             (int(point.x * width), int(point.y * height))
@@ -134,6 +176,12 @@ class CameraWorker(QThread):
 
         for point in points:
             cv2.circle(frame_bgr, point, 4, (80, 220, 140), -1)
+
+        thumb = points[4]
+        index = points[8]
+        cv2.line(frame_bgr, thumb, index, (109, 214, 248), 4)
+        cv2.circle(frame_bgr, thumb, 10, (122, 92, 255), -1)
+        cv2.circle(frame_bgr, index, 10, (255, 215, 90), -1)
 
     def _draw_overlay(
         self, frame_bgr: np.ndarray, gesture: GestureFrame, poses: list[PoseEstimate]

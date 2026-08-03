@@ -21,30 +21,37 @@ class MainWindow(QMainWindow):
     def __init__(self, config: AppConfig) -> None:
         super().__init__()
         self.setWindowTitle("Interface Gestuelle Webcam - EPnP")
-        self.resize(1280, 760)
+        self.resize(1500, 860)
 
         self.scene = SceneController(config.sample_image_dir)
         self.camera = CameraWorker(config)
 
         self.video_label = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
-        self.video_label.setMinimumWidth(420)
+        self.video_label.setMinimumWidth(280)
+        self.video_label.setMaximumWidth(520)
         self.video_label.setStyleSheet("background:#07090b; color:#dce7ef;")
+        self.video_label.setText("Initialisation de l'interface...")
 
         self.scene_label = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
+        self.scene_label.setMinimumWidth(760)
         self.scene_label.setStyleSheet("background:#101418;")
 
         splitter = QSplitter()
         splitter.addWidget(self.video_label)
         splitter.addWidget(self.scene_label)
-        splitter.setStretchFactor(0, 1)
-        splitter.setStretchFactor(1, 2)
+        splitter.setCollapsible(0, False)
+        splitter.setCollapsible(1, False)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([420, 1080])
 
         self.setCentralWidget(splitter)
         self._create_menus()
 
         self.camera.frame_ready.connect(self.on_frame)
         self.camera.error.connect(self.on_error)
-        self.camera.start()
+        self.camera.status.connect(self.on_status)
+        QTimer.singleShot(500, self.start_camera)
 
         self.render_timer = QTimer(self)
         self.render_timer.timeout.connect(self.render_scene)
@@ -53,6 +60,12 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         self.camera.stop()
         super().closeEvent(event)
+
+    def start_camera(self) -> None:
+        if self.camera.isRunning():
+            return
+        self.video_label.setText("Demarrage de la camera...")
+        self.camera.start()
 
     def on_frame(self, image: QImage, gesture: GestureFrame, poses: object) -> None:
         pixmap = QPixmap.fromImage(image)
@@ -70,7 +83,11 @@ class MainWindow(QMainWindow):
         self.scene_label.setPixmap(self.scene.render(self.scene_label.size()))
 
     def on_error(self, message: str) -> None:
-        QMessageBox.warning(self, "Erreur camera", message)
+        self.video_label.setText(message)
+        self.statusBar().showMessage(message, 7000)
+
+    def on_status(self, message: str) -> None:
+        self.statusBar().showMessage(message)
 
     def _create_menus(self) -> None:
         file_menu = self.menuBar().addMenu("Fichier")
@@ -112,7 +129,24 @@ class MainWindow(QMainWindow):
 
 
 def main() -> None:
+    if any(arg in {"--service", "--background", "--companion"} for arg in sys.argv[1:]):
+        from gesture_hci.gesture_service import run_service
+
+        config = AppConfig()
+        if "--camera" in sys.argv:
+            camera_arg_index = sys.argv.index("--camera") + 1
+            if camera_arg_index < len(sys.argv):
+                config = AppConfig(camera_index=int(sys.argv[camera_arg_index]))
+        run_service(config)
+        return
+
+    config = AppConfig()
+    if "--camera" in sys.argv:
+        camera_arg_index = sys.argv.index("--camera") + 1
+        if camera_arg_index < len(sys.argv):
+            config = AppConfig(camera_index=int(sys.argv[camera_arg_index]))
+
     app = QApplication(sys.argv)
-    window = MainWindow(AppConfig())
+    window = MainWindow(config)
     window.show()
     sys.exit(app.exec())
